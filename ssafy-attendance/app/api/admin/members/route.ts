@@ -4,7 +4,7 @@ import { attendance, fines, members } from "@/db/schema";
 import { isSuperAdmin, privateJson, requireAdmin } from "@/lib/admin-auth";
 import { passwordDigest } from "@/lib/admin-session";
 import { isMemberName, isMemberUsername, nameAliases } from "@/lib/attendance";
-import { hashedPassword, memberProblem, NAME_RULE, reserved, USERNAME_RULE } from "@/lib/member-rules";
+import { BULK_LIMIT, hashedPassword, memberProblem, memberProblems, NAME_RULE, reserved, USERNAME_RULE } from "@/lib/member-rules";
 import { isUniqueConflict, ownedBy } from "@/lib/records";
 import { workingCohort } from "@/lib/cohort";
 
@@ -23,11 +23,18 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   const denied = await requireAdmin(request); if (denied) return denied;
-  let input: { name?: unknown; username?: unknown } | null;
+  let input: { name?: unknown; username?: unknown; check?: unknown } | null;
   try { input = await request.json() as typeof input; } catch { return privateJson({ error: "추가할 회원을 확인해 주세요." }, 400); }
   const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
   try {
     const db = getDb(); const cohort = await workingCohort(request);
+    // A bulk list (typed, pasted or uploaded) is checked first without creating anything; each row is then added with its own request.
+    if (Array.isArray(input?.check)) {
+      if (!input.check.length || input.check.length > BULK_LIMIT) return privateJson({ error: `한 번에 1~${BULK_LIMIT}명까지 등록할 수 있어요.` }, 400);
+      const rows = input.check.map(row => ({ name: text((row as { name?: unknown })?.name), username: text((row as { username?: unknown })?.username) }));
+      const problems = await memberProblems(db, cohort, rows);
+      return privateJson({ rows: rows.map((row, index) => ({ ...row, problem: problems[index] })) });
+    }
     const row = { name: text(input?.name), username: text(input?.username) };
     const problem = await memberProblem(db, cohort, row);
     if (problem) return privateJson({ error: problem }, problem === NAME_RULE || problem === USERNAME_RULE ? 400 : 409);
